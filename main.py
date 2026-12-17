@@ -2,9 +2,7 @@
 import cv2
 import mediapipe as mp
 
-# =====================================
 # 1. MEDIAPIPE GÖREV SINIFLARI
-# =====================================
 
 BaseOptions = mp.tasks.BaseOptions
 HandLandmarker = mp.tasks.vision.HandLandmarker
@@ -12,9 +10,7 @@ HandLandmarkerOptions = mp.tasks.vision.HandLandmarkerOptions
 VisionRunningMode = mp.tasks.vision.RunningMode
 
 
-# =====================================
 # 2. EL ALGILAMA AYARLARI
-# =====================================
 
 options = HandLandmarkerOptions(
     base_options=BaseOptions(
@@ -25,17 +21,14 @@ options = HandLandmarkerOptions(
 )
 
 
-# =====================================
 # 3. MODELİ BAŞLAT
-# =====================================
 
 with HandLandmarker.create_from_options(options) as detector:
 
-    # Çizim alanı
-    canvas = None
+    canvas = None #çizim alanı
+    previous_point = None #önceki parmak koordinatları
+    current_tool = "idle" #başlangıçta araç boş -pen eraser idle
 
-    # Önceki parmak koordinatları
-    previous_x, previous_y = None, None
 
     # Kamerayı başlat
     camera = cv2.VideoCapture(0)
@@ -49,9 +42,7 @@ with HandLandmarker.create_from_options(options) as detector:
     # Video zaman damgası
     timestamp = 0
 
-    # =====================================
     # 4. KAMERA DÖNGÜSÜ
-    # =====================================
 
     while True:
 
@@ -67,14 +58,13 @@ with HandLandmarker.create_from_options(options) as detector:
         # Görüntü boyutları
         height, width, _ = frame.shape
 
+
         # Çizim alanını bir kez oluştur
         if canvas is None:
             canvas = frame.copy()
             canvas[:] = 0
 
-        # =====================================
         # 5. GÖRÜNTÜYÜ MEDIAPIPE'A HAZIRLA
-        # =====================================
 
         rgb_frame = cv2.cvtColor(
             frame,
@@ -95,13 +85,38 @@ with HandLandmarker.create_from_options(options) as detector:
             timestamp
         )
 
-        # =====================================
         # 6. İŞARET PARMAĞINI TAKİP ET
-        # =====================================
 
         if result.hand_landmarks:
 
             for hand_landmarks in result.hand_landmarks:
+
+                #EL HAREKETLERİ İÇİN PARMAK DURUMLARİ
+                #parmaşk ucu - eklem noktaları
+                index_open = hand_landmarks[8].y < hand_landmarks[6].y  # İşaret parmağı açık mı
+                middle_open = hand_landmarks[12].y < hand_landmarks[10].y  # Orta parmak açık mı
+                ring_open = hand_landmarks[16].y < hand_landmarks[14].y  # Yüzük parmağı açık mı
+                pinky_open = hand_landmarks[20].y < hand_landmarks[18].y  # Serçe parmak açık mı
+
+                if index_open and not middle_open and not ring_open and not pinky_open:
+                    new_tool = "pen"
+
+                elif index_open and middle_open and not ring_open and not pinky_open:
+                    new_tool = "eraser"
+
+                elif index_open and middle_open and ring_open and pinky_open: #4parmak açık bekleme
+                    new_tool = "idle"
+
+                elif not index_open and not middle_open and not ring_open and not pinky_open: #yumruk bekleme
+                    new_tool = "idle"
+
+                else:
+                    new_tool = "idle"
+
+                if new_tool != current_tool:
+                    previous_point = None  # Araç değiştiğinde önceki noktayı sıfırla
+
+                current_tool = new_tool
 
                 # İşaret parmağının ucu (8 numaralı nokta)
                 index_finger = hand_landmarks[8]
@@ -110,6 +125,7 @@ with HandLandmarker.create_from_options(options) as detector:
                 x = int(index_finger.x * width)
                 y = int(index_finger.y * height)
 
+            
                 # Parmak ucunu göster
                 cv2.circle(
                     frame,
@@ -119,28 +135,66 @@ with HandLandmarker.create_from_options(options) as detector:
                     -1
                 )
 
-                # Önceki konum ile yeni konumu birleştir
-                if previous_x is not None and previous_y is not None:
+                #kalem modu
+                if current_tool == "pen":
 
-                    cv2.line(
-                        canvas,
-                        (previous_x, previous_y),
-                        (x, y),
-                        (0, 255, 0),
-                        5
-                    )
+                    if previous_point is not None:
+                        cv2.line(
+                            canvas,
+                            previous_point,
+                            (x, y),
+                            (0,255,0),
+                            5
+                        )
+                    
+                    previous_point = (x, y)
 
-                # Yeni koordinatları kaydet
-                previous_x, previous_y = x, y
+
+                #silgi modu
+                elif current_tool == "eraser":
+
+                    if previous_point is not None:
+                        cv2.line(
+                            canvas,
+                            previous_point,
+                            (x, y),
+                            (0, 0, 0),
+                            40
+                        )
+                    
+                    previous_point = (x, y)
+
+                #bekleme modu   
+                else:
+                    previous_point = None
+
+
+            
+        else:
+            previous_point = None
+            current_tool = "idle" 
+
+
+        if current_tool == "pen":
+            mode_text = "Kalem Modu"
+
+        elif current_tool == "eraser":
+            mode_text = "Silgi Modu"
 
         else:
+            mode_text = "Bekleme Modu"
 
-            # El algılanmazsa çizgi bağlantısını kes
-            previous_x, previous_y = None, None
+        cv2.putText(
+            frame,
+            mode_text,
+            (20, 40), #konumu
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1, #boyutu
+            (0, 255, 255), #rengi
+            2 #yazi kalınlığı
+        )
 
-        # =====================================
         # 7. ÇİZİMİ KAMERA GÖRÜNTÜSÜNE EKLE
-        # =====================================
 
         frame = cv2.add(frame, canvas)
 
@@ -150,13 +204,17 @@ with HandLandmarker.create_from_options(options) as detector:
             frame
         )
 
+        key = cv2.waitKey(1) & 0xFF 
+
         # ESC tuşuyla çık
-        if cv2.waitKey(1) & 0xFF == 27:
+        if key == 27:
             break
 
-    # =====================================
+        elif key == ord('c'):  # c tuşuna basıldığında temizle
+            canvas[:] = 0
+            previous_point = None
+
     # 8. KAYNAKLARI SERBEST BIRAK
-    # =====================================
 
     camera.release()
     cv2.destroyAllWindows()
